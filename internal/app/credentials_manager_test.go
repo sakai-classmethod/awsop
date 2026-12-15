@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -286,7 +287,7 @@ func TestAssumeRole_MFATokenUsesSharedProfileDirectPath(t *testing.T) {
 	var gotProfile, gotRegion string
 	manager := NewCredentialsManager()
 	manager.OnePasswordClient = onePassword
-	manager.newSTSClientWithSharedProfile = func(profileName, region string) (STSClientAPI, error) {
+	manager.newSTSClientWithSharedProfile = func(profileName, region string, _ *url.URL) (STSClientAPI, error) {
 		gotProfile, gotRegion = profileName, region
 		return stsClient, nil
 	}
@@ -336,7 +337,7 @@ func TestAssumeRole_MFATokenWithoutSourceProfileUsesDefaultDirectPath(t *testing
 	stsClient := &mockSTSClient{}
 	var gotRegion string
 	manager := NewCredentialsManager()
-	manager.newSTSClient = func(region string) (STSClientAPI, error) {
+	manager.newSTSClient = func(region string, _ *url.URL) (STSClientAPI, error) {
 		gotRegion = region
 		return stsClient, nil
 	}
@@ -361,7 +362,7 @@ func TestAssumeRole_LongDurationWithMFANoItemFailsFast(t *testing.T) {
 	onePassword := &mockOnePasswordClient{available: true}
 	manager := NewCredentialsManager()
 	manager.OnePasswordClient = onePassword
-	manager.newSTSClient = func(_ string) (STSClientAPI, error) {
+	manager.newSTSClient = func(_ string, _ *url.URL) (STSClientAPI, error) {
 		return nil, fmt.Errorf("must not be called")
 	}
 
@@ -390,7 +391,7 @@ func TestAssumeRole_LongDurationWithItemUsesStaticCredentials(t *testing.T) {
 	var gotAccessKeyID, gotSecretAccessKey, gotRegion string
 	manager := NewCredentialsManager()
 	manager.OnePasswordClient = onePassword
-	manager.newSTSClientWithStaticCredentials = func(accessKeyID, secretAccessKey, region string) (STSClientAPI, error) {
+	manager.newSTSClientWithStaticCredentials = func(accessKeyID, secretAccessKey, region string, _ *url.URL) (STSClientAPI, error) {
 		gotAccessKeyID, gotSecretAccessKey, gotRegion = accessKeyID, secretAccessKey, region
 		return stsClient, nil
 	}
@@ -432,7 +433,7 @@ func TestAssumeRole_LongDurationRetriesWithNextOTPWhenCodeIsRejected(t *testing.
 	waits := 0
 	manager := NewCredentialsManager()
 	manager.OnePasswordClient = onePassword
-	manager.newSTSClientWithStaticCredentials = func(_, _, _ string) (STSClientAPI, error) {
+	manager.newSTSClientWithStaticCredentials = func(_, _, _ string, _ *url.URL) (STSClientAPI, error) {
 		return stsClient, nil
 	}
 	manager.waitForNextOTPWindow = func() { waits++ }
@@ -476,5 +477,110 @@ func TestAssumeRole_DefaultDurationKeepsPluginPath(t *testing.T) {
 	}
 	if onePassword.runAWSCommandCalls != 1 || onePassword.getCredentialsCalls != 0 || onePassword.getOTPCalls != 0 {
 		t.Errorf("1Password calls = credentials:%d otp:%d plugin:%d", onePassword.getCredentialsCalls, onePassword.getOTPCalls, onePassword.runAWSCommandCalls)
+	}
+}
+
+func testProxy(t *testing.T) *url.URL {
+	t.Helper()
+	proxy, err := services.ParseProxyURL("socks5://proxy.example.com:1080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proxy
+}
+
+func TestAssumeRole_ProxyWithItemUsesStaticCredentialsAtDefaultDuration(t *testing.T) {
+	onePassword := &mockOnePasswordClient{
+		available:       true,
+		accessKeyID:     "long-term-access-key",
+		secretAccessKey: "long-term-secret-key",
+		otp:             "654321",
+	}
+	stsClient := &mockSTSClient{}
+	proxy := testProxy(t)
+	var gotProxy *url.URL
+	manager := NewCredentialsManager()
+	manager.OnePasswordClient = onePassword
+	manager.newSTSClientWithStaticCredentials = func(_, _, _ string, proxy *url.URL) (STSClientAPI, error) {
+		gotProxy = proxy
+		return stsClient, nil
+	}
+
+	_, err := manager.AssumeRole(AssumeRoleParams{
+		RoleARN:     "arn:aws:iam::123456789012:role/Admin",
+		SessionName: "awsop-test",
+		Duration:    3600,
+		MFASerial:   "arn:aws:iam::123456789012:mfa/user",
+		OpItem:      "AWS production",
+		Proxy:       proxy,
+	})
+	if err != nil {
+		t.Fatalf("AssumeRole returned error: %v", err)
+	}
+	if gotProxy != proxy {
+		t.Errorf("STS client proxy = %v, want %v", gotProxy, proxy)
+	}
+	if stsClient.mfaToken != "654321" {
+		t.Errorf("MFA token = %q", stsClient.mfaToken)
+	}
+	if onePassword.runAWSCommandCalls != 0 {
+		t.Fatal("1Password plugin path was called; the AWS CLI it runs cannot use the proxy setting")
+	}
+}
+
+func TestAssumeRole_ProxyRefusesPluginPath(t *testing.T) {
+	tests := []struct {
+		name      string
+		mfaSerial string
+	}{
+		{name: "mfa_serial without awsop_op_item", mfaSerial: "arn:aws:iam::123456789012:mfa/user"},
+		{name: "no mfa_serial"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			onePassword := &mockOnePasswordClient{available: true}
+			manager := NewCredentialsManager()
+			manager.OnePasswordClient = onePassword
+
+			_, err := manager.AssumeRole(AssumeRoleParams{
+				RoleARN:     "arn:aws:iam::123456789012:role/Admin",
+				SessionName: "awsop-test",
+				Duration:    3600,
+				MFASerial:   tt.mfaSerial,
+				Proxy:       testProxy(t),
+			})
+			if err == nil || !strings.Contains(err.Error(), "プロキシ") || !strings.Contains(err.Error(), "awsop_op_item") {
+				t.Fatalf("error = %v, want guidance on proxy and awsop_op_item", err)
+			}
+			if onePassword.runAWSCommandCalls != 0 || onePassword.getCredentialsCalls != 0 || onePassword.getOTPCalls != 0 {
+				t.Fatal("1Password was called before the error")
+			}
+		})
+	}
+}
+
+func TestAssumeRole_MFATokenPathUsesProxy(t *testing.T) {
+	proxy := testProxy(t)
+	var gotProxy *url.URL
+	manager := NewCredentialsManager()
+	manager.newSTSClientWithSharedProfile = func(_, _ string, proxy *url.URL) (STSClientAPI, error) {
+		gotProxy = proxy
+		return &mockSTSClient{}, nil
+	}
+
+	_, err := manager.AssumeRole(AssumeRoleParams{
+		RoleARN:       "arn:aws:iam::123456789012:role/Admin",
+		SessionName:   "awsop-test",
+		Duration:      3600,
+		MFASerial:     "arn:aws:iam::123456789012:mfa/user",
+		MFAToken:      "123456",
+		SourceProfile: "base",
+		Proxy:         proxy,
+	})
+	if err != nil {
+		t.Fatalf("AssumeRole returned error: %v", err)
+	}
+	if gotProxy != proxy {
+		t.Errorf("STS client proxy = %v, want %v", gotProxy, proxy)
 	}
 }

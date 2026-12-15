@@ -3,7 +3,9 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/url"
 	"os"
 	"time"
 
@@ -39,6 +41,15 @@ func validateRoleDuration(seconds int) error {
 	return nil
 }
 
+// resolveProxy picks the awsop proxy setting: the --proxy flag wins over the
+// value read from the profile or the [awsop] section.
+func resolveProxy(flag, fromProfile string) (*url.URL, error) {
+	if flag != "" {
+		return services.ParseProxyURL(flag)
+	}
+	return services.ParseProxyURL(fromProfile)
+}
+
 // NewRootCommand creates the root cobra.Command for awsop.
 func NewRootCommand() *cobra.Command {
 	var (
@@ -54,6 +65,7 @@ func NewRootCommand() *cobra.Command {
 		roleARN         string
 		sourceProfile   string
 		externalID      string
+		proxyFlag       string
 		configFile      string
 		credentialsFile string
 		console         bool
@@ -81,7 +93,7 @@ func NewRootCommand() *cobra.Command {
 				log.SetFlags(log.LstdFlags)
 				log.SetOutput(os.Stderr)
 			default:
-				log.SetOutput(nil)
+				log.SetOutput(io.Discard)
 			}
 
 			// --version
@@ -185,6 +197,7 @@ func NewRootCommand() *cobra.Command {
 				effectiveSourceProfile := ""
 				effectiveOpItem := ""
 				effectiveOpVault := ""
+				profileProxy := ""
 
 				if roleARN != "" {
 					// --role-arn option specified
@@ -205,6 +218,7 @@ func NewRootCommand() *cobra.Command {
 							effectiveMFASerial = sourceConfig.MFASerial
 							effectiveOpItem = sourceConfig.OpItem
 							effectiveOpVault = sourceConfig.OpVault
+							profileProxy = sourceConfig.Proxy
 						} else {
 							var pnf *services.ProfileNotFoundError
 							var cfnf *services.ConfigFileNotFoundError
@@ -255,6 +269,7 @@ func NewRootCommand() *cobra.Command {
 					effectiveSourceProfile = profileConfig.SourceProfile
 					effectiveOpItem = profileConfig.OpItem
 					effectiveOpVault = profileConfig.OpVault
+					profileProxy = profileConfig.Proxy
 				}
 
 				// Default region
@@ -292,39 +307,52 @@ func NewRootCommand() *cobra.Command {
 						os.Exit(1)
 					}
 
-					// Check 1Password availability only for paths that invoke op.
-					failFastRoleChaining := mfaToken == "" && roleDuration > 3600 && effectiveMFASerial != "" && effectiveOpItem == ""
-					if mfaToken == "" && !failFastRoleChaining && !credentialsManager.OnePasswordClient.CheckAvailability() {
+					proxy, proxyErr := resolveProxy(proxyFlag, profileProxy)
+					if proxyErr != nil {
+						consoleUI.Error(proxyErr.Error())
+						os.Exit(1)
+					}
+					if proxy != nil {
+						log.Printf("STS proxy: %s", proxy.Redacted())
+					}
+
+					params := app.AssumeRoleParams{
+						RoleARN:       effectiveRoleARN,
+						SessionName:   sessionName,
+						Duration:      roleDuration,
+						Region:        effectiveRegion,
+						Profile:       effectiveProfile,
+						ExternalID:    effectiveExternalID,
+						MFASerial:     effectiveMFASerial,
+						MFAToken:      mfaToken,
+						SourceProfile: effectiveSourceProfile,
+						OpItem:        effectiveOpItem,
+						OpVault:       effectiveOpVault,
+						Proxy:         proxy,
+					}
+					if err := params.Validate(); err != nil {
+						consoleUI.Error(err.Error())
+						os.Exit(1)
+					}
+
+					spinnerMessage := "1Password経由で認証情報を取得中..."
+					switch params.Path() {
+					case app.PathMFAToken:
+						spinnerMessage = "AWS STSから認証情報を取得中..."
+					case app.PathOpItem:
+						spinnerMessage = "1Passwordから認証情報を取得中..."
+					}
+					if params.Path() != app.PathMFAToken && !credentialsManager.OnePasswordClient.CheckAvailability() {
 						consoleUI.Error("1Password CLIが利用できません。opコマンドをインストールしてください。")
 						os.Exit(1)
 					}
 
-					// Show spinner while assuming role
-					var assumeErr error
-					spinnerMessage := "1Password経由で認証情報を取得中..."
-					switch {
-					case mfaToken != "":
-						spinnerMessage = "AWS STSから認証情報を取得中..."
-					case roleDuration > 3600 && effectiveMFASerial != "" && effectiveOpItem != "":
-						spinnerMessage = "1Passwordから認証情報を取得中..."
-					}
 					spinnerErr := consoleUI.Spinner(spinnerMessage, func(setText func(string)) error {
-						credentials, assumeErr = credentialsManager.AssumeRole(app.AssumeRoleParams{
-							RoleARN:       effectiveRoleARN,
-							SessionName:   sessionName,
-							Duration:      roleDuration,
-							Region:        effectiveRegion,
-							Profile:       effectiveProfile,
-							ExternalID:    effectiveExternalID,
-							MFASerial:     effectiveMFASerial,
-							MFAToken:      mfaToken,
-							SourceProfile: effectiveSourceProfile,
-							OpItem:        effectiveOpItem,
-							OpVault:       effectiveOpVault,
-							OnWaitingForNextOTP: func() {
-								setText("次のワンタイムパスコードを待っています...")
-							},
-						})
+						params.OnWaitingForNextOTP = func() {
+							setText("次のワンタイムパスコードを待っています...")
+						}
+						var assumeErr error
+						credentials, assumeErr = credentialsManager.AssumeRole(params)
 						return assumeErr
 					})
 					if spinnerErr != nil {
@@ -427,6 +455,7 @@ func NewRootCommand() *cobra.Command {
 	flags.StringVarP(&roleARN, "role-arn", "a", "", "Role ARN to assume")
 	flags.StringVarP(&sourceProfile, "source-profile", "p", "", "Source profile for credentials")
 	flags.StringVarP(&externalID, "external-id", "e", "", "External ID for AssumeRole")
+	flags.StringVar(&proxyFlag, "proxy", "", "Proxy URL for STS calls (http, https, socks5, socks5h); overrides awsop_proxy")
 	flags.StringVar(&configFile, "config-file", "", "AWS config file path")
 	flags.StringVar(&credentialsFile, "credentials-file", "", "AWS credentials file path")
 	flags.BoolVarP(&console, "console", "c", false, "Open AWS console in browser")

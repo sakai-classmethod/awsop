@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -26,55 +28,45 @@ type STSClient struct {
 }
 
 // NewSTSClient creates a new STSClient using the default AWS configuration.
-func NewSTSClient(region string) (*STSClient, error) {
-	cfg, err := config.LoadDefaultConfig(context.TODO(), config.WithRegion(region))
-	if err != nil {
-		return nil, fmt.Errorf("AWS設定の読み込みに失敗しました: %w", err)
-	}
-
-	return &STSClient{
-		client: newSTSFromConfig(cfg, region),
-	}, nil
+// A nil proxy leaves the proxy choice to the environment (HTTPS_PROXY etc.).
+func NewSTSClient(region string, proxy *url.URL) (*STSClient, error) {
+	return newSTSClient(region, proxy)
 }
 
 // NewSTSClientWithSharedProfile creates a new STSClient using credentials from
 // the named shared AWS profile.
-func NewSTSClientWithSharedProfile(profileName, region string) (*STSClient, error) {
-	cfg, err := config.LoadDefaultConfig(
-		context.TODO(),
-		config.WithSharedConfigProfile(profileName),
-		config.WithRegion(region),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("AWS設定の読み込みに失敗しました: %w", err)
-	}
-
-	return &STSClient{
-		client: newSTSFromConfig(cfg, region),
-	}, nil
+func NewSTSClientWithSharedProfile(profileName, region string, proxy *url.URL) (*STSClient, error) {
+	return newSTSClient(region, proxy, config.WithSharedConfigProfile(profileName))
 }
 
 // NewSTSClientWithStaticCredentials creates a new STSClient using long-term
 // credentials held only in memory. No session token is supplied.
-func NewSTSClientWithStaticCredentials(accessKeyID, secretAccessKey, region string) (*STSClient, error) {
-	cfg, err := config.LoadDefaultConfig(
-		context.TODO(),
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKeyID, secretAccessKey, "")),
-		config.WithRegion(region),
-	)
+func NewSTSClientWithStaticCredentials(accessKeyID, secretAccessKey, region string, proxy *url.URL) (*STSClient, error) {
+	return newSTSClient(region, proxy, config.WithCredentialsProvider(
+		credentials.NewStaticCredentialsProvider(accessKeyID, secretAccessKey, ""),
+	))
+}
+
+func newSTSClient(region string, proxy *url.URL, options ...func(*config.LoadOptions) error) (*STSClient, error) {
+	options = append(options, config.WithRegion(region))
+	if proxy != nil {
+		options = append(options, config.WithHTTPClient(
+			awshttp.NewBuildableClient().WithTransportOptions(func(transport *http.Transport) {
+				transport.Proxy = http.ProxyURL(proxy)
+			}),
+		))
+	}
+
+	cfg, err := config.LoadDefaultConfig(context.TODO(), options...)
 	if err != nil {
 		return nil, fmt.Errorf("AWS設定の読み込みに失敗しました: %w", err)
 	}
 
 	return &STSClient{
-		client: newSTSFromConfig(cfg, region),
+		client: sts.NewFromConfig(cfg, func(options *sts.Options) {
+			options.Region = region
+		}),
 	}, nil
-}
-
-func newSTSFromConfig(cfg aws.Config, region string) *sts.Client {
-	return sts.NewFromConfig(cfg, func(options *sts.Options) {
-		options.Region = region
-	})
 }
 
 // AssumeRole executes an STS AssumeRole call and returns the credentials as a map.
