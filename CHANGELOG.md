@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0](https://github.com/sakai-classmethod/awsop/compare/v1.3.1...v1.4.0) (2026-12-15)
+
+
+### Features
+
+* route STS calls through a proxy set by awsop_proxy or --proxy ([e1bddde](https://github.com/sakai-classmethod/awsop/commit/e1bddde355d2ad3572d2200c91b2a5d9a195be35))
+* route STS calls through a proxy set by awsop_proxy or --proxy ([1469c59](https://github.com/sakai-classmethod/awsop/commit/1469c59706870702c9d09f76060f90ab80dc59a4))
+
 ## [1.3.1](https://github.com/sakai-classmethod/awsop/compare/v1.3.0...v1.3.1) (2026-10-26)
 
 
