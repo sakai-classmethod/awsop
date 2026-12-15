@@ -275,6 +275,21 @@ awsop --role-arn arn:aws:iam::999999999999:role/ThirdPartyRole \
       --external-id "my-unique-external-id"
 ```
 
+### プロキシ経由で認証情報を取得する
+
+```bash
+# ~/.aws/config の設定例
+# [awsop]
+# awsop_proxy = socks5://proxy.example.com:1080
+# awsop_op_item = AWS
+
+# 設定したプロキシ経由で AssumeRole を実行
+awsop production
+
+# 一時的に別のプロキシを使う
+awsop production --proxy socks5://standby.example.com:1080
+```
+
 ### カスタム設定ファイルを使用
 
 ```bash

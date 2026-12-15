@@ -190,6 +190,34 @@ awsop production --role-duration 7200
 
 どちらの手段も使えない状態で 3600 秒超を指定した場合は、AssumeRole を呼ぶ前にエラーで即終了します。
 
+プロキシ経由で STS に接続する:
+
+IAM ユーザーに送信元 IP の制限がある環境では、プロキシ経由で AssumeRole を呼び出す必要があります。`awsop_proxy` にプロキシの URL を設定すると、awsop から STS への通信だけがそのプロキシを経由します。
+
+```ini
+[awsop]
+awsop_proxy = socks5://proxy.example.com:1080
+awsop_op_item = AWS
+
+[profile production]
+role_arn = arn:aws:iam::123456789012:role/MyRole
+mfa_serial = arn:aws:iam::111111111111:mfa/user
+```
+
+- スキームは `http`、`https`、`socks5`、`socks5h` を指定できます
+- `[awsop]` セクションでの設定は全プロファイルに適用され、プロファイル個別の設定がある場合はそちらが優先されます
+- `--proxy` オプションを指定すると、設定ファイルの値より優先されます
+- いずれも未指定の場合は、従来どおり環境変数 `HTTPS_PROXY` に従います
+- `--console` などのサインイン用通信には適用されません
+
+プロキシを設定したプロファイルでは、ロール期間にかかわらず 1Password アイテムから長期キーと TOTP を取得して AssumeRole を実行します。通常の 1Password shell plugin 経由では別プロセスの AWS CLI が STS を呼び出しますが、awsop のプロキシ設定を渡せないうえ、AWS CLI 自体も SOCKS プロキシに対応していないためです。そのため、プロファイルの `mfa_serial` と `awsop_op_item` の両方を設定するか、`--mfa-token` を指定してください。どちらの条件も満たさない場合は、AssumeRole を呼び出す前にエラーで終了します。
+
+待機系プロキシへ一時的に切り替える:
+
+```bash
+awsop production --proxy socks5://standby.example.com:1080
+```
+
 認証情報を `~/.aws/credentials` に書き込む:
 
 ```bash
@@ -234,6 +262,7 @@ awsop production --force-refresh
 | `--role-arn` | `-a` | 直接ロール ARN を指定 |
 | `--source-profile` | `-p` | ソースプロファイルを指定 |
 | `--external-id` | `-e` | 外部 ID を指定 |
+| `--proxy` | - | STS の呼び出しに使うプロキシの URL を指定（`awsop_proxy` より優先） |
 | `--config-file` | - | カスタム設定ファイルを指定 |
 | `--credentials-file` | - | カスタム認証情報ファイルを指定 |
 | `--info` | `-i` | INFO レベルのログを表示 |

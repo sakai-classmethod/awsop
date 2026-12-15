@@ -161,3 +161,55 @@ awsop_op_vault = Staging
 		}
 	}
 }
+
+func TestGetProfile_ProxyFallsBackToAwsopSectionAndProfileOverrides(t *testing.T) {
+	content := `[awsop]
+awsop_proxy = socks5://proxy.example.com:1080
+
+[profile production]
+role_arn = arn:aws:iam::123456789012:role/Production
+
+[profile staging]
+role_arn = arn:aws:iam::123456789012:role/Staging
+awsop_proxy = http://standby.example.com:8080
+`
+	configFile := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewProfileManager(configFile)
+
+	production, err := manager.GetProfile("production")
+	if err != nil {
+		t.Fatalf("GetProfile(production) returned error: %v", err)
+	}
+	if production.Proxy != "socks5://proxy.example.com:1080" {
+		t.Errorf("production proxy = %q, want the [awsop] value", production.Proxy)
+	}
+
+	staging, err := manager.GetProfile("staging")
+	if err != nil {
+		t.Fatalf("GetProfile(staging) returned error: %v", err)
+	}
+	if staging.Proxy != "http://standby.example.com:8080" {
+		t.Errorf("staging proxy = %q, want the profile value", staging.Proxy)
+	}
+}
+
+func TestGetProfile_NoProxySetting(t *testing.T) {
+	content := `[profile production]
+role_arn = arn:aws:iam::123456789012:role/Production
+`
+	configFile := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(configFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	production, err := NewProfileManager(configFile).GetProfile("production")
+	if err != nil {
+		t.Fatalf("GetProfile returned error: %v", err)
+	}
+	if production.Proxy != "" {
+		t.Errorf("proxy = %q, want empty", production.Proxy)
+	}
+}

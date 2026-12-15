@@ -43,6 +43,7 @@ func (m *ProfileManager) GetProfile(profileName string) (*ProfileConfig, error) 
 		MFASerial:     values["mfa_serial"],
 		OpItem:        withShared("awsop_op_item"),
 		OpVault:       withShared("awsop_op_vault"),
+		Proxy:         withShared("awsop_proxy"),
 	}, nil
 }
 

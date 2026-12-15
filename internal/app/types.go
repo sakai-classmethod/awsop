@@ -12,6 +12,7 @@ type ProfileConfig struct {
 	MFASerial     string
 	OpItem        string
 	OpVault       string
+	Proxy         string
 }
 
 // Credentials represents temporary AWS credentials obtained via STS.

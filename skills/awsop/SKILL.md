@@ -145,6 +145,7 @@ awsop production --console-link              # URL のみ出力（ブラウザ�
 | `--role-arn` | `-a` | プロファイルを使わず直接ロール ARN を指定 |
 | `--source-profile` | `-p` | ソースプロファイル（`--role-arn` と併用） |
 | `--external-id` | `-e` | 外部 ID |
+| `--proxy` | | STS の呼び出しに使うプロキシの URL（`awsop_proxy` より優先） |
 | `--config-file` | | カスタム設定ファイルパス |
 | `--credentials-file` | | カスタム認証情報ファイルパス |
 | `--info` | `-i` | INFO ログを表示 |
@@ -188,6 +189,21 @@ awsop production --force-refresh
 ```bash
 awsop --role-arn arn:aws:iam::999999999999:role/ThirdPartyRole --external-id "my-external-id"
 ```
+
+### プロキシ経由で STS に接続する
+
+IAM ユーザーに送信元 IP の制限がある環境では、`~/.aws/config` の `[awsop]` セクションかプロファイルに `awsop_proxy` を設定する。
+
+```ini
+[awsop]
+awsop_proxy = socks5://proxy.example.com:1080
+awsop_op_item = AWS
+```
+
+- スキームは `http`、`https`、`socks5`、`socks5h`
+- `--proxy` オプションは設定ファイルの値より優先される
+- プロキシを設定したプロファイルには `mfa_serial` と `awsop_op_item` の両方が必要（または `--mfa-token` を指定する）
+- 未設定のときは環境変数 `HTTPS_PROXY` に従う
 
 ## 出力の仕組み
 
